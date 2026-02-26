@@ -178,6 +178,45 @@ function handleDrop(e) {
     return false;
 }
 
+// Connectivity Diagnostics
+async function checkConnectivity() {
+    const healthUrl = window.location.hostname === 'localhost'
+        ? 'http://localhost:3000/health'
+        : '/health';
+    const airtableTestUrl = `${API_BASE_URL}/test/airtable`;
+
+    // Check Heroku (server health)
+    let herokuOk = false;
+    try {
+        const res = await fetch(healthUrl);
+        herokuOk = res.ok;
+        console.log(`[Connectivity] Heroku /health: ${res.status} ${res.statusText}`);
+        if (res.ok) {
+            const body = await res.json();
+            console.log('[Connectivity] Heroku server status:', body);
+        }
+    } catch (err) {
+        console.error('[Connectivity] Heroku unreachable:', err.message);
+    }
+
+    // Check Airtable (via backend test endpoint)
+    let airtableOk = false;
+    try {
+        const res = await fetch(airtableTestUrl);
+        airtableOk = res.ok;
+        const body = await res.json();
+        console.log(`[Connectivity] Airtable test: ${res.status} ${res.statusText}`, body);
+        if (!res.ok) {
+            console.error('[Connectivity] Airtable error details:', body);
+        }
+    } catch (err) {
+        console.error('[Connectivity] Airtable test endpoint unreachable:', err.message);
+    }
+
+    console.log(`[Connectivity] Summary — Heroku: ${herokuOk ? 'OK' : 'FAIL'} | Airtable: ${airtableOk ? 'OK' : 'FAIL'}`);
+    return { herokuOk, airtableOk };
+}
+
 // Load Data from API
 async function loadData() {
     try {
@@ -190,7 +229,16 @@ async function loadData() {
         hideLoading();
     } catch (error) {
         console.error('Error loading data:', error);
-        showToast('Failed to load data. Using offline mode.', 'error');
+        // Run diagnostics to surface the root cause
+        checkConnectivity().then(({ herokuOk, airtableOk }) => {
+            if (!herokuOk) {
+                showToast('Cannot reach the server (Heroku). Check the app is running.', 'error');
+            } else if (!airtableOk) {
+                showToast('Server is up but Airtable connection failed. Check API key / Base ID config.', 'error');
+            } else {
+                showToast(`Failed to load data: ${error.message}`, 'error');
+            }
+        });
         loadFromLocalStorage();
         hideLoading();
     }
@@ -199,9 +247,12 @@ async function loadData() {
 async function loadJobs() {
     try {
         const response = await fetch(`${API_BASE_URL}/jobs`);
-        if (!response.ok) throw new Error('Failed to fetch jobs');
-            const jobsData = await response.json();
-                    state.jobs = jobsData.jobs || jobsData || [];
+        if (!response.ok) {
+            const body = await response.json().catch(() => ({}));
+            throw new Error(`Jobs API returned ${response.status} ${response.statusText}${body.error ? ': ' + body.error : ''}`);
+        }
+        const jobsData = await response.json();
+        state.jobs = jobsData.jobs || jobsData || [];
     } catch (error) {
         console.error('Error loading jobs:', error);
         throw error;
@@ -211,11 +262,14 @@ async function loadJobs() {
 async function loadMachinePriorities() {
     try {
         const response = await fetch(`${API_BASE_URL}/priorities`);
-        if (!response.ok) throw new Error('Failed to fetch priorities');
+        if (!response.ok) {
+            const body = await response.json().catch(() => ({}));
+            throw new Error(`Priorities API returned ${response.status} ${response.statusText}${body.error ? ': ' + body.error : ''}`);
+        }
         state.machinePriorities = await response.json();
-                    if (!Array.isArray(state.machinePriorities)) {
-                                        state.machinePriorities = state.machinePriorities.priorities || [];
-                    }
+        if (!Array.isArray(state.machinePriorities)) {
+            state.machinePriorities = state.machinePriorities.priorities || [];
+        }
         saveToLocalStorage('priorities', state.machinePriorities);
         createMachineColumns(); // Refresh columns with priorities
     } catch (error) {
